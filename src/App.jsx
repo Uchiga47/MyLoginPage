@@ -1,85 +1,83 @@
-import { useState } from 'react';
-import './App.css'
+import { useState } from "react";
+import "./App.css";
+import Login from "./components/Login";
+import Register from "./components/Register";
+import VerifyOtp from "./components/VerifyOtp";
+import CheckInbox from "./components/CheckInbox";
 import Users from "./Users";
 
+// Screen flow, no router needed:
+// login → register → verify OTP → check inbox (magic link) → dashboard.
+// The dashboard is only reachable with a session set.
 function App() {
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [message, setMessage] = useState("");
-  const [refresh, setRefresh] = useState(0);
+  const [view, setView] = useState("login");
+  const [session, setSession] = useState(null); // { email, name? }
+  const [otpEmail, setOtpEmail] = useState("");
+  const [link, setLink] = useState({ email: "", url: "" });
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  if (session) {
+    return (
+      <main className="dash">
+        <header className="dash-header">
+          <p className="auth-brand">Client Portal</p>
+          <div className="dash-session">
+            <span className="who">
+              Signed in as <strong>{session.name || session.email}</strong>
+            </span>
+            <button
+              className="btn btn-secondary btn-small"
+              type="button"
+              onClick={() => {
+                setSession(null);
+                setView("login");
+              }}
+            >
+              Sign out
+            </button>
+          </div>
+        </header>
+        <div className="dash-body">
+          <Users />
+        </div>
+      </main>
+    );
+  }
 
-    // Frontend validation
-    if (!email || !password) {
-      setMessage("All fields are required.");
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setMessage("Please enter a valid email.");
-      return;
-    }
+  if (view === "register") {
+    return (
+      <Register
+        onOtpSent={(email) => {
+          setOtpEmail(email);
+          setView("otp");
+        }}
+        onCancel={() => setView("login")}
+      />
+    );
+  }
 
-    try {
-      // Step 1: Register the user
-      const registerResponse = await fetch("http://localhost:5001/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password })
-      });
-      const registerData = await registerResponse.json();
+  if (view === "otp") {
+    return <VerifyOtp email={otpEmail} onVerified={(email) => setSession({ email })} />;
+  }
 
-      // If registration fails (e.g. user already exists), stop and show the message
-      if (!registerResponse.ok) {
-        setMessage(registerData.message);
-        return;
-      }
-
-      // Step 2: Send OTP after successful registration
-      const otpResponse = await fetch("http://localhost:5001/send-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email })
-      });
-      const otpData = await otpResponse.json();
-      setMessage(otpData.message);
-      setRefresh(r => r + 1); // trigger Users to re-fetch
-
-    } catch (error) {
-      console.error("Error:", error);
-      setMessage("Something went wrong. Please try again.");
-    }
-  };
+  if (view === "inbox") {
+    return (
+      <CheckInbox
+        email={link.email}
+        loginLink={link.url}
+        onVerified={(email) => setSession({ email })}
+      />
+    );
+  }
 
   return (
-    <div>
-      <h1>CLIENT LOGIN</h1>
-      <form onSubmit={handleSubmit}>
-        <input
-          type="text"
-          placeholder="Name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        /><br />
-        <input
-          type="text"
-          placeholder="Email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        /><br />
-        <input
-          type="password"
-          placeholder="Password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        /><br />
-        <button type="submit">Register & Send OTP</button>
-      </form>
-      <p>{message}</p>
-      <Users refresh={refresh} />
-    </div>
+    <Login
+      onLogin={(user) => setSession({ email: user.email, name: user.name })}
+      onGoToRegister={() => setView("register")}
+      onLinkSent={(email, url) => {
+        setLink({ email, url });
+        setView("inbox");
+      }}
+    />
   );
 }
 

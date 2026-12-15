@@ -1,51 +1,115 @@
-import React, { useState } from "react";
+import { useState } from "react";
+import AuthShell from "./AuthShell";
+import { api } from "../api";
 
-function Login() {
-    const [email, setEmail] = useState("");
-    const [password, setPassword] = useState("");
-    const [message, setMessage] = useState("");
+function Login({ onLogin, onGoToRegister, onLinkSent }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [status, setStatus] = useState(null); // { type: "error" | "info", text }
+  const [busy, setBusy] = useState(null); // "login" | "link"
 
-    const handleLogin = (e) => {
-        e.preventDefault();
+  const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
-        if (!email || !password) {
-            setMessage("Please fill in all fields.");
-            return;
-        }
-        if (!email.includes("@")) {
-            setMessage("Invalid Email Address.");
-            return;
-        }
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    if (!validEmail || !password) {
+      setStatus({ type: "error", text: "Enter a valid email and password." });
+      return;
+    }
+    setBusy("login");
+    setStatus(null);
+    try {
+      const data = await api("/login", {
+        method: "POST",
+        body: JSON.stringify({ email, password })
+      });
+      onLogin(data.user);
+    } catch (error) {
+      setStatus({ type: "error", text: error.message });
+    } finally {
+      setBusy(null);
+    }
+  };
 
-        // Temporary test credentials
-        const validEmail = "client@gmail.com";
-        const validPassword = "123456";
+  const handleMagicLink = async () => {
+    if (!validEmail) {
+      setStatus({ type: "error", text: "Enter your email first, then request a link." });
+      return;
+    }
+    setBusy("link");
+    setStatus(null);
+    try {
+      const data = await api("/send-link", {
+        method: "POST",
+        body: JSON.stringify({ email })
+      });
+      onLinkSent(email, data.loginLink);
+    } catch (error) {
+      setStatus({ type: "error", text: error.message });
+    } finally {
+      setBusy(null);
+    }
+  };
 
-        if (email === validEmail && password === validPassword) {
-            setMessage("Login Successful");
-        } else {
-            setMessage("Invalid Email or Password.");
-        }
-    };
+  return (
+    <AuthShell
+      title="Welcome back"
+      subtitle="Sign in to your account"
+      footer={
+        <>
+          New here?{" "}
+          <button type="button" className="link-button" onClick={onGoToRegister}>
+            Create an account
+          </button>
+        </>
+      }
+    >
+      <form onSubmit={handleLogin}>
+        {status && <p className={`status status-${status.type}`}>{status.text}</p>}
 
-    return (
-        <form onSubmit={handleLogin}>
-            <input
-                type="email"
-                placeholder="Email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-            />
-            <input
-                type="password"
-                placeholder="Password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-            />
-            <button type="submit">Login</button>
-            <p>{message}</p>
-        </form>
-    );
+        <div className="field">
+          <label className="label" htmlFor="login-email">Email</label>
+          <input
+            id="login-email"
+            className="input"
+            type="email"
+            placeholder="you@company.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            autoComplete="email"
+          />
+        </div>
+
+        <div className="field">
+          <label className="label" htmlFor="login-password">Password</label>
+          <input
+            id="login-password"
+            className="input"
+            type="password"
+            placeholder="••••••••"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
+          />
+        </div>
+
+        <button className="btn btn-primary" type="submit" disabled={busy === "login"}>
+          {busy === "login" ? "Signing in..." : "Sign in"}
+        </button>
+      </form>
+
+      <div className="auth-divider">or</div>
+
+      <button
+        className="btn btn-secondary"
+        type="button"
+        onClick={handleMagicLink}
+        disabled={busy === "link"}
+      >
+        {busy === "link" ? "Sending link..." : "✉ Email me a one-time login link"}
+      </button>
+    </AuthShell>
+  );
 }
 
 export default Login;
