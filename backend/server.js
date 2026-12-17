@@ -1,17 +1,21 @@
+require("dotenv").config();
+
 const express = require("express");
 const cors = require("cors");
+const bcrypt = require("bcryptjs");
 const generateToken = require("./token");
 const generateOTP = require("./otp");
-const { saveOTP, findOTP, deleteOTP, createUser, findUser, getAllUsers, updateUser, deleteUser } = require('./database');
+const {
+    saveOTP, findOTP, deleteOTP,
+    createUser, findUser, getAllUsers, updateUser, deleteUser,
+    saveToken, findToken, useToken, deleteToken
+} = require('./database');
 
 const app = express();
 
 // Middleware — must be before routes
 app.use(cors());
 app.use(express.json());
-
-// Temp token storage
-const tokenStorage = {};
 
 // Health check
 app.get("/", (req, res) => {
@@ -23,20 +27,22 @@ app.get("/test", (req, res) => {
 });
 
 // Register
-app.post("/register", (req, res) => {
+app.post("/register", async (req, res) => {
     const { name, email, password } = req.body;
 
     if (!email || !password) {
         return res.status(400).json({ message: "Email and password are required" });
     }
 
-    const existing = findUser.get(email);
-    if (existing) {
-        return res.status(409).json({ message: "User already exists" });
-    }
-
     try {
-        createUser.run(name || null, email, password);
+        const existing = await findUser(email);
+        if (existing) {
+            return res.status(409).json({ message: "User already exists" });
+        }
+
+        // Store only the hash; the plaintext password is never persisted.
+        const passwordHash = await bcrypt.hash(password, 10);
+        await createUser(name || null, email, passwordHash);
         return res.status(201).json({ message: "User registered successfully" });
     } catch (error) {
         console.error(error);
@@ -45,7 +51,7 @@ app.post("/register", (req, res) => {
 });
 
 // Login with email + password
-app.post("/login", (req, res) => {
+app.post("/login", async (req, res) => {
     const { email, password } = req.body;
 
     if (!email || !password) {
@@ -53,8 +59,10 @@ app.post("/login", (req, res) => {
     }
 
     try {
-        const user = findUser.get(email);
-        if (!user || user.password !== password) {
+        const user = await findUser(email);
+        // Compare against the stored hash; never against stored plaintext.
+        const valid = user ? await bcrypt.compare(password, user.password) : false;
+        if (!valid) {
             return res.status(401).json({ message: "Invalid email or password" });
         }
         return res.json({
@@ -68,7 +76,7 @@ app.post("/login", (req, res) => {
 });
 
 // Find user by email
-app.post("/find-user", (req, res) => {
+app.post("/find-user", async (req, res) => {
     const { email } = req.body;
 
     if (!email) {
@@ -76,11 +84,11 @@ app.post("/find-user", (req, res) => {
     }
 
     try {
-        const user = findUser.get(email);
+        const user = await findUser(email);
         if (!user) {
             return res.status(404).json({ message: "User not found" });
         }
-        res.json({ message: "User found successfully", user });
+        res.json({ message: "User found successfully", user: { id: user.id, name: user.name, email: user.email } });
     } catch (error) {
         console.error(error);
         res.status(500).json({ message: "Could not retrieve user" });
@@ -88,9 +96,9 @@ app.post("/find-user", (req, res) => {
 });
 
 // Get all users
-app.get("/users", (req, res) => {
+app.get("/users", async (req, res) => {
     try {
-        const users = getAllUsers();
+        const users = await getAllUsers();
         res.status(200).json(users);
     } catch (error) {
         console.error(error);
@@ -99,7 +107,7 @@ app.get("/users", (req, res) => {
 });
 
 // Edit user
-app.put("/users/:id", (req, res) => {
+app.put("/users/:id", async (req, res) => {
     const { id } = req.params;
     const { name, email } = req.body;
 
@@ -108,8 +116,8 @@ app.put("/users/:id", (req, res) => {
     }
 
     try {
-        const result = updateUser.run(name || null, email, id);
-        if (result.changes === 0) {
+        const changes = await updateUser(name || null, email, id);
+        if (changes === 0) {
             return res.status(404).json({ message: "User not found" });
         }
         res.json({ message: "User updated successfully" });
@@ -120,12 +128,12 @@ app.put("/users/:id", (req, res) => {
 });
 
 // Delete user
-app.delete("/users/:id", (req, res) => {
+app.delete("/users/:id", async (req, res) => {
     const { id } = req.params;
 
     try {
-        const result = deleteUser.run(id);
-        if (result.changes === 0) {
+        const changes = await deleteUser(id);
+        if (changes === 0) {
             return res.status(404).json({ message: "User not found" });
         }
         res.json({ message: "User deleted successfully" });
@@ -136,94 +144,114 @@ app.delete("/users/:id", (req, res) => {
 });
 
 // Send OTP
-app.post("/send-otp", (req, res) => {
+app.post("/send-otp", async (req, res) => {
     const { email } = req.body;
 
     if (!email) {
         return res.status(400).json({ message: "Email is required" });
     }
 
-    const { code, codeexpires } = generateOTP();
-    saveOTP.run(email, code, codeexpires);
+    try {
+        const { code, codeexpires } = generateOTP();
+        await saveOTP(email, code, codeexpires);
 
-    console.log(`OTP for ${email}: ${code}`);
-    res.json({ message: "OTP generated successfully" });
+        console.log(`OTP for ${email}: ${code}`);
+        res.json({ message: "OTP generated successfully" });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Could not generate OTP" });
+    }
 });
 
 // Verify OTP
-app.post("/verify-otp", (req, res) => {
+app.post("/verify-otp", async (req, res) => {
     const { email, code } = req.body || {};
 
     if (!email || !code) {
         return res.status(400).json({ message: "Email and code are required" });
     }
 
-    const storedOTP = findOTP.get(email);
-    if (!storedOTP) {
-        return res.status(400).json({ message: "No OTP found for this email" });
-    }
+    try {
+        const storedOTP = await findOTP(email);
+        if (!storedOTP) {
+            return res.status(400).json({ message: "No OTP found for this email" });
+        }
 
-    if (code !== storedOTP.code) {
-        return res.status(400).json({ message: "Invalid OTP" });
-    }
+        if (code !== storedOTP.code) {
+            return res.status(400).json({ message: "Invalid OTP" });
+        }
 
-    if (Date.now() > storedOTP.expires_at) {
-        deleteOTP.run(email);
-        return res.status(400).json({ message: "OTP expired" });
-    }
+        if (Date.now() > Number(storedOTP.expires_at)) {
+            await deleteOTP(email);
+            return res.status(400).json({ message: "OTP expired" });
+        }
 
-    deleteOTP.run(email);
-    res.json({ message: "OTP verified successfully!" });
+        await deleteOTP(email);
+        res.json({ message: "OTP verified successfully!" });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Could not verify OTP" });
+    }
 });
 
 // Send magic link
-app.post("/send-link", (req, res) => {
+app.post("/send-link", async (req, res) => {
     const { email } = req.body;
 
     if (!email) {
         return res.status(400).json({ message: "Email is required" });
     }
 
-    const token = generateToken();
-    const expiration = Date.now() + (10 * 60 * 1000);
+    try {
+        const token = generateToken();
+        const expiration = Date.now() + (10 * 60 * 1000);
 
-    tokenStorage[token] = { email, expiration, used: false };
+        await saveToken(token, email, expiration);
 
-    const loginLink = `http://localhost:5173/verify?token=${token}`;
-    console.log("Authentication link:", loginLink);
+        const loginLink = `http://localhost:5173/verify?token=${token}`;
+        console.log("Authentication link:", loginLink);
 
-    res.json({ message: "Authentication link generated", loginLink });
+        res.json({ message: "Authentication link generated", loginLink });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Could not generate link" });
+    }
 });
 
 // Verify magic link
-app.post("/verify-link", (req, res) => {
+app.post("/verify-link", async (req, res) => {
     const { token } = req.body;
 
     if (!token) {
         return res.status(400).json({ message: "Authentication token is required" });
     }
 
-    const storedToken = tokenStorage[token];
-    if (!storedToken) {
-        return res.status(400).json({ message: "Invalid authentication link" });
+    try {
+        const storedToken = await findToken(token);
+        if (!storedToken) {
+            return res.status(400).json({ message: "Invalid authentication link" });
+        }
+
+        if (Date.now() > Number(storedToken.expires_at)) {
+            await deleteToken(token);
+            return res.status(400).json({ message: "Link has expired" });
+        }
+
+        if (storedToken.used) {
+            return res.status(400).json({ message: "This link has already been used" });
+        }
+
+        await useToken(token);
+
+        res.status(200).json({ message: "Authentication successful", email: storedToken.email });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ message: "Could not verify link" });
     }
-
-    if (Date.now() > storedToken.expiration) {
-        delete tokenStorage[token];
-        return res.status(400).json({ message: "Link has expired" });
-    }
-
-    if (storedToken.used) {
-        return res.status(400).json({ message: "This link has already been used" });
-    }
-
-    storedToken.used = true;
-
-    res.status(200).json({ message: "Authentication successful", email: storedToken.email });
 });
 
 // Start server
-const PORT = 5001;
+const PORT = process.env.PORT || 5001;
 app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
 });

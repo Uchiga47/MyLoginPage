@@ -1,88 +1,120 @@
-const Database = require('better-sqlite3');
+const { Pool } = require("pg");
 
-// Create new DB
-const db = new Database('database.sqlite');
-console.log("Database Location:", db.name);
+// All database access goes through this module. The server never
+// talks to Postgres directly, so swapping engines touches one file.
+//
+// DATABASE_URL comes from the environment, e.g.
+// postgres://user:password@host:5432/dbname
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined
+});
 
-// Create users table
-db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT,
-        email TEXT UNIQUE NOT NULL,
-        password TEXT NOT NULL,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-`);
+pool.on("error", (err) => {
+  console.error("Unexpected Postgres pool error:", err.message);
+});
 
-// Insert user
-const createUser = db.prepare(`
-    INSERT INTO users (name, email, password)
-    VALUES (?, ?, ?)
-`);
-
-// Find user by email
-const findUser = db.prepare(`
-    SELECT * FROM users
-    WHERE email = ?
-`);
-
-// Create OTP table
-db.exec(`
-    CREATE TABLE IF NOT EXISTS otp_codes (
-        email TEXT PRIMARY KEY,
-        code TEXT NOT NULL,
-        expires_at INTEGER NOT NULL,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    )
-`);
-
-// Save or update an OTP
-const saveOTP = db.prepare(`
-    INSERT INTO otp_codes (email, code, expires_at)
-    VALUES (?, ?, ?)
-    ON CONFLICT(email) DO UPDATE SET
-        code = excluded.code,
-        expires_at = excluded.expires_at,
-        created_at = CURRENT_TIMESTAMP
-`);
-
-// Find an OTP
-const findOTP = db.prepare(`
-    SELECT * FROM otp_codes
-    WHERE email = ?
-`);
-
-// Get all users
-function getAllUsers() {
-    return db.prepare("SELECT id, name, email FROM users").all();
+async function query(text, params) {
+  return pool.query(text, params);
 }
 
-// Update user
-const updateUser = db.prepare(`
-    UPDATE users SET name = ?, email = ?
-    WHERE id = ?
-`);
+// ---------- users ----------
 
-// Delete user
-const deleteUser = db.prepare(`
-    DELETE FROM users WHERE id = ?
-`);
+async function createUser(name, email, passwordHash) {
+  const result = await query(
+    "INSERT INTO users (name, email, password) VALUES ($1, $2, $3) RETURNING id",
+    [name, email, passwordHash]
+  );
+  return result.rows[0];
+}
 
-// Delete an OTP
-const deleteOTP = db.prepare(`
-    DELETE FROM otp_codes
-    WHERE email = ?
-`);
+async function findUser(email) {
+  const result = await query(
+    "SELECT id, name, email, password FROM users WHERE email = $1",
+    [email]
+  );
+  return result.rows[0] || null;
+}
+
+async function getAllUsers() {
+  const result = await query("SELECT id, name, email FROM users ORDER BY id");
+  return result.rows;
+}
+
+async function updateUser(name, email, id) {
+  const result = await query(
+    "UPDATE users SET name = $1, email = $2 WHERE id = $3",
+    [name, email, id]
+  );
+  return result.rowCount; // 0 when the id does not exist
+}
+
+async function deleteUser(id) {
+  const result = await query("DELETE FROM users WHERE id = $1", [id]);
+  return result.rowCount;
+}
+
+// ---------- otp codes ----------
+
+async function saveOTP(email, code, expiresAt) {
+  await query(
+    `INSERT INTO otp_codes (email, code, expires_at)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (email) DO UPDATE SET
+       code = EXCLUDED.code,
+       expires_at = EXCLUDED.expires_at,
+       created_at = now()`,
+    [email, code, expiresAt]
+  );
+}
+
+async function findOTP(email) {
+  const result = await query("SELECT * FROM otp_codes WHERE email = $1", [email]);
+  return result.rows[0] || null;
+}
+
+async function deleteOTP(email) {
+  await query("DELETE FROM otp_codes WHERE email = $1", [email]);
+}
+
+// ---------- magic-link tokens ----------
+
+async function saveToken(token, email, expiresAt) {
+  await query(
+    `INSERT INTO magic_tokens (token, email, expires_at)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (token) DO UPDATE SET
+       email = EXCLUDED.email,
+       expires_at = EXCLUDED.expires_at,
+       used = false`,
+    [token, email, expiresAt]
+  );
+}
+
+async function findToken(token) {
+  const result = await query("SELECT * FROM magic_tokens WHERE token = $1", [token]);
+  return result.rows[0] || null;
+}
+
+async function useToken(token) {
+  await query("UPDATE magic_tokens SET used = true WHERE token = $1", [token]);
+}
+
+async function deleteToken(token) {
+  await query("DELETE FROM magic_tokens WHERE token = $1", [token]);
+}
 
 module.exports = {
-    db,
-    saveOTP,
-    findOTP,
-    deleteOTP,
-    createUser,
-    findUser,
-    getAllUsers,
-    updateUser,
-    deleteUser,
+  createUser,
+  findUser,
+  getAllUsers,
+  updateUser,
+  deleteUser,
+  saveOTP,
+  findOTP,
+  deleteOTP,
+  saveToken,
+  findToken,
+  useToken,
+  deleteToken
 };
